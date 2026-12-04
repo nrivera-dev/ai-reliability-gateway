@@ -70,6 +70,8 @@ Production-oriented **Table-Aware Hybrid RAG, Semantic LLM Gateway, Deterministi
 
 | Method & Path | Purpose |
 |---|---|
+| `GET /demo` | Interactive Reliability Workbench UI (step-by-step & auto-play walkthrough) |
+| `GET /eval-gate/run` | Execute the sandboxed 54-case adversarial Eval Gate & return scorecard JSON |
 | `GET /health` | Health status, indexed chunks count, active models & cache summary |
 | `POST /ingest` | Parse a multi-column / multi-page PDF and upsert chunks into HybridStore |
 | `POST /retrieve` | Query `hybrid`, `vector`, or `bm25` retrieval modes directly |
@@ -96,6 +98,7 @@ uv run python scripts/run_eval_gate.py --strict
 ```bash
 cp .env.example .env
 uv run uvicorn ai_gateway.api.main:app --reload
+# Open http://127.0.0.1:8000/demo for the Reliability Workbench UI
 
 # Or run the private B2B MCP server over stdio:
 uv run python -m ai_gateway.mcp_server.server

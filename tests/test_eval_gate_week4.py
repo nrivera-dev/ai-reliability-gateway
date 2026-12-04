@@ -114,3 +114,26 @@ def test_eval_gate_blocks_regression_when_retrieval_degrades(tmp_path: Path) -> 
 
     assert report.passed is False
     assert any("hybrid_recall_at_3" in f for f in report.failures)
+
+
+def test_demo_console_and_eval_gate_endpoint(tmp_path: Path) -> None:
+    db_path = tmp_path / "demo.db"
+    seed_sqlite_db(db_path)
+    settings = Settings(
+        sqlite_db_path=db_path,
+        embedding_backend="local",
+        gemini_api_key="",
+    )
+    app = create_app(settings=settings, llm_client=TelemetryFakeLLM(), retry_base_delay=0.0)
+    client = TestClient(app)
+
+    demo_res = client.get("/demo")
+    assert demo_res.status_code == 200
+    assert "AI Reliability Gateway" in demo_res.text
+    assert "Run Auto-Play Demo" in demo_res.text
+
+    eval_res = client.get("/eval-gate/run")
+    assert eval_res.status_code == 200
+    payload = eval_res.json()
+    assert payload["total_cases"] == 54
+    assert payload["passed"] is True

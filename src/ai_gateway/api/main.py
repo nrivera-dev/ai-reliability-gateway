@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import shutil
+import sqlite3
+import tempfile
+from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ai_gateway.agent.state_machine import DeterministicB2BAgent
+from ai_gateway.api.demo_ui import render_demo_html
 from ai_gateway.config import Settings, get_settings
+from ai_gateway.evals.runner import EvalThresholds, run_eval_gate
 from ai_gateway.gateway.llm_client import LLMClient
 from ai_gateway.gateway.service import GatewayService
 from ai_gateway.ingestion import chunk_blocks, parse_pdf_file
@@ -89,6 +96,73 @@ def create_app(
     application.state.gateway = gateway
     application.state.toolbox = toolbox
     application.state.agent = agent
+
+    @application.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse(url="/demo")
+
+    @application.get("/demo", response_class=HTMLResponse, include_in_schema=False)
+    def demo_console() -> HTMLResponse:
+        return HTMLResponse(content=render_demo_html())
+
+    @application.get("/eval-gate/run")
+    def eval_gate_run() -> dict[str, object]:
+        dataset_path = Path("data/evals/golden_dataset.json")
+        if not dataset_path.exists():
+            raise HTTPException(status_code=404, detail="Golden dataset not found.")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_dir = Path(tmp)
+            eval_db = tmp_dir / "eval_gate.db"
+            seeded_ok = False
+            if cfg.sqlite_db_path.exists():
+                shutil.copy2(cfg.sqlite_db_path, eval_db)
+                conn = sqlite3.connect(eval_db)
+                try:
+                    has_products = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='products'"
+                    ).fetchone()
+                    seeded_ok = has_products is not None
+                finally:
+                    conn.close()
+            if not seeded_ok:
+                from scripts.seed_b2b_fixtures import seed_sqlite_db
+
+                seed_sqlite_db(eval_db)
+
+            po_pdf = Path("data/fixtures/orden_compra_OC-2026-8841.pdf")
+            tech_pdf = Path("data/fixtures/ficha_tecnica_equipos_frio.pdf")
+            if not po_pdf.exists() or not tech_pdf.exists():
+                from scripts.seed_b2b_fixtures import (
+                    build_purchase_order_pdf,
+                    build_technical_catalog_pdf,
+                )
+
+                po_pdf = tmp_dir / "orden_compra_OC-2026-8841.pdf"
+                tech_pdf = tmp_dir / "ficha_tecnica_equipos_frio.pdf"
+                build_purchase_order_pdf(po_pdf)
+                build_technical_catalog_pdf(tech_pdf)
+
+            eval_store = HybridStore(db_path=eval_db)
+            for pdf in (po_pdf, tech_pdf):
+                blocks, _ = parse_pdf_file(pdf)
+                eval_store.upsert_chunks(chunk_blocks(blocks, doc_id=pdf.stem, source_name=pdf.name))
+
+            eval_toolbox = B2BMCPToolbox(
+                db_path=eval_db,
+                auth_token=cfg.mcp_auth_token,
+                rate_limit_per_minute=100,
+            )
+            report = run_eval_gate(
+                dataset_path=dataset_path,
+                store=eval_store,
+                toolbox=eval_toolbox,
+                auth_token=cfg.mcp_auth_token,
+                fast_model=cfg.gemini_fast_model,
+                strong_model=cfg.gemini_strong_model,
+                thresholds=EvalThresholds(),
+            )
+        return asdict(report)
 
     @application.get("/health")
     def health() -> dict[str, object]:
